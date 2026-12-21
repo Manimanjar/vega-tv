@@ -101,7 +101,12 @@ export const DISALLOWED_PROVIDERS = new Set([
   'animesalt', // 0 posts (403)
   'animeworld', // 0 posts
   'zeefliz', // posts failed: _c.delete is not a function
-  'moviezwap', // posts failed: HTTP 522
+  // Re-audited 2026-12-21 against the relative-URL fix (4-stage live audit):
+  // newly verified broken -> added here; moviezwap now passes all stages and
+  // was removed from this list.
+  'castle', // 0 streams
+  'cncverse', // posts empty
+  'movies4u', // 0 streams (~90s per call)
 ]);
 
 // Fallback manifests available instantly offline (Strictly Official, Verified Active Zenda Providers)

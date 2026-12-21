@@ -59,6 +59,31 @@ export default async function handler(request) {
   try {
     const parsedTarget = new URL(cleanTargetUrl);
 
+    // Only http(s), and never the app's own private network / loopback.
+    if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+      return new Response(JSON.stringify({ error: 'Unsupported protocol' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    }
+    const host = parsedTarget.hostname.toLowerCase();
+    const isPrivate =
+      host === 'localhost' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      host === '0.0.0.0';
+    if (isPrivate) {
+      return new Response(JSON.stringify({ error: 'Target host not allowed' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    }
+
     // Build upstream request headers - strip all proxy and datacenter fingerprints
     const upstreamHeaders = new Headers();
 
@@ -125,6 +150,13 @@ export default async function handler(request) {
 
     // Build response headers with universal CORS
     const responseHeaders = new Headers(upstreamResponse.headers);
+    // fetch() already decoded the body, so the upstream content-encoding is a
+    // lie the browser would try to undo (ERR_CONTENT_DECODING_FAILED), and the
+    // original content-length no longer matches the decoded body.
+    if (responseHeaders.has('content-encoding')) {
+      responseHeaders.delete('content-encoding');
+      responseHeaders.delete('content-length');
+    }
     responseHeaders.set('Access-Control-Allow-Origin', '*');
     responseHeaders.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
     responseHeaders.set('Access-Control-Allow-Headers', '*');

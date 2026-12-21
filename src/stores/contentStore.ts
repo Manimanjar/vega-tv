@@ -33,6 +33,12 @@ export interface ContentStoreState {
 
 const SEARCH_HISTORY_KEY = 'vega_search_history_v2';
 
+// Guards against stale async responses: the provider can change (or a second
+// load can start) while a request is in flight; only the latest one may write
+// to the store, otherwise an older, slower response overwrites fresh data.
+let homeLoadSeq = 0;
+let detailLoadSeq = 0;
+
 const loadSearchHistory = (): string[] => {
   try {
     const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
@@ -74,11 +80,15 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
     const activeProvider = useProviderStore.getState().activeProvider;
     if (!activeProvider) return;
 
+    const seq = ++homeLoadSeq;
+    const isStale = () => seq !== homeLoadSeq;
+
     set({ isLoadingHome: true, error: null });
 
     try {
       const engine = ProviderEngine.getInstance();
       const catalogs = await engine.getCatalog(activeProvider.value);
+      if (isStale()) return;
       set({ catalogs });
 
       // Fetch top categories (up to 6 rows for home screen)
@@ -110,6 +120,7 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
         }
       }
 
+      if (isStale()) return;
       const totalItems = Object.values(postsMap).reduce((sum, p) => sum + p.length, 0);
 
       set({
@@ -124,6 +135,7 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
             : null,
       });
     } catch (err: any) {
+      if (isStale()) return;
       console.warn('Failed to load home content:', err);
       set({
         catalogs: [],
@@ -202,46 +214,10 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
     const activeProvider = useProviderStore.getState().activeProvider;
     if (!activeProvider) return null;
 
+    const seq = ++detailLoadSeq;
+    const isStale = () => seq !== detailLoadSeq;
+
     set({ isLoadingDetail: true, error: null });
-
-    // Look up cached post for instant title & poster fallback
-    const allPosts = [
-      ...Object.values(get().categoryPosts).flat(),
-      ...get().heroPosts,
-      ...get().searchResults,
-    ];
-    const cachedPost = allPosts.find((p) => p.link === link);
-
-    const makeFallback = (errMsg?: string): Info => {
-      const slugTitle = decodeURIComponent(link.split('/').filter(Boolean).pop() || '')
-        .replace(/[-_.]+/g, ' ')
-        .replace(/\b\w/g, (c) => c.toUpperCase());
-
-      const title = cachedPost?.title || slugTitle || 'Title Details';
-      const poster = cachedPost?.image || '';
-
-      return {
-        title,
-        synopsis: errMsg
-          ? `Notice: ${errMsg}. Stream link is resolved and ready for high-speed playback.`
-          : 'Ready for streaming playback.',
-        image: poster,
-        poster,
-        type: 'movie',
-        linkList: [
-          {
-            title: title,
-            directLinks: [
-              {
-                title: 'Play Now (Direct)',
-                link,
-                type: 'movie',
-              },
-            ],
-          },
-        ],
-      };
-    };
 
     try {
       const engine = ProviderEngine.getInstance();
@@ -253,6 +229,7 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
       );
 
       const detail = await Promise.race([metaPromise, timeoutPromise]);
+      if (isStale()) return null;
 
       if (detail && detail.title) {
         set({
@@ -262,22 +239,21 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
         return detail;
       }
 
-      // If timed out or returned empty, use synthesized fallback
-      const fallback = makeFallback('Provider details response timed out');
+      // Timed out or returned empty: no fake data, let the UI show
+      // "Details Unavailable" with a Retry option.
       set({
-        currentDetail: fallback,
+        currentDetail: null,
         isLoadingDetail: false,
       });
-      return fallback;
+      return null;
     } catch (err: any) {
-      console.warn('Failed to load detail from provider, using fallback:', err);
-      const fallback = makeFallback(err?.message || 'Provider details unavailable');
+      if (isStale()) return null;
+      console.warn('Failed to load detail from provider:', err);
       set({
-        currentDetail: fallback,
+        currentDetail: null,
         isLoadingDetail: false,
-        error: null,
       });
-      return fallback;
+      return null;
     }
   },
 

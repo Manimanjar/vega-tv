@@ -83,26 +83,38 @@ export class ProviderEngine {
   /**
    * Custom proxied fetch that routes third-party calls through smartProxy
    */
-  public createProxiedFetch(): typeof fetch {
+  public createProxiedFetch(getBaseUrl?: () => Promise<string>): typeof fetch {
     return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const url = typeof input === 'string' ? input : input.toString();
+      let url = typeof input === 'string' ? input : input.toString();
+      if (getBaseUrl && url.startsWith('/') && !url.startsWith('//')) {
+        try {
+          const base = await getBaseUrl();
+          if (base) url = `${base.replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`;
+        } catch {
+          // fall through with the original URL
+        }
+      }
       return await smartProxy.fetchWithFailover(url, init);
     };
+  }
+
+  /**
+   * Resolves a provider's base URL without building a full context.
+   * Used by the sandbox so relative axios/fetch calls inside provider code
+   * still resolve to the provider's real site instead of the app origin.
+   */
+  public async getProviderBaseUrl(providerValue: string): Promise<string> {
+    const ctx = this.createContext(providerValue);
+    return await ctx.getBaseUrl();
   }
 
   /**
    * Builds the provider execution context with proxied axios, proxied fetch, cheerio, and kvStore
    */
   public createContext(providerValue: string): ProviderContext {
-    const axiosInstance = smartProxy.createAxiosInstance();
     const kvStore = createKvStore(`vega_provider_${providerValue}`);
 
-    return {
-      axios: axiosInstance,
-      cheerio,
-      commonHeaders: this.getCommonHeaders(),
-      kvStore,
-      getBaseUrl: async () => {
+    const resolveBaseUrl = async (): Promise<string> => {
         const stored = await kvStore.get<string>('baseUrl');
         if (stored) return stored;
 
@@ -189,7 +201,16 @@ export class ProviderEngine {
         };
 
         return staticBases[providerValue.toLowerCase()] || '';
-      },
+    };
+
+    const axiosInstance = smartProxy.createAxiosInstance(resolveBaseUrl);
+
+    return {
+      axios: axiosInstance,
+      cheerio,
+      commonHeaders: this.getCommonHeaders(),
+      kvStore,
+      getBaseUrl: resolveBaseUrl,
       openWebView: async (url: string, _options?: any) => {
         try {
           const resp = await smartProxy.fetchWithFailover(url);
@@ -217,8 +238,20 @@ export class ProviderEngine {
     try {
       const module = { exports: {} as any };
       const exports = module.exports;
-      const proxiedFetch = this.createProxiedFetch();
-      const proxiedAxios = smartProxy.createAxiosInstance();
+      const proxiedFetch = this.createProxiedFetch(async () => {
+        try {
+          return await this.getProviderBaseUrl(fileName.split('/')[0]);
+        } catch {
+          return '';
+        }
+      });
+      const proxiedAxios = smartProxy.createAxiosInstance(async () => {
+        try {
+          return await this.getProviderBaseUrl(fileName.split('/')[0]);
+        } catch {
+          return '';
+        }
+      });
 
       const require = (name: string) => {
         if (name === 'cheerio') return cheerio;
@@ -406,8 +439,14 @@ export class ProviderEngine {
               signal: new AbortController().signal,
               providerContext: ctx,
             });
-          } catch {
-            return await rawPosts(filter, page, ctx);
+          } catch (primaryErr: any) {
+            // Some providers only accept positional arguments; retry that
+            // shape, but surface the original error if both fail.
+            try {
+              return await rawPosts(filter, page, ctx);
+            } catch {
+              throw primaryErr;
+            }
           }
         };
       }

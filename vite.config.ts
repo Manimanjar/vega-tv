@@ -60,10 +60,15 @@ function localProxyPlugin(): Plugin {
           });
 
           res.statusCode = upstream.status;
+          const upstreamEncoding = upstream.headers.get('content-encoding');
           upstream.headers.forEach((val, key) => {
-            if (!['content-security-policy', 'x-frame-options'].includes(key.toLowerCase())) {
-              res.setHeader(key, val);
-            }
+            const k = key.toLowerCase();
+            // fetch() already decompressed the body: forwarding the upstream
+            // content-encoding (and its now-wrong content-length) makes the
+            // browser fail with ERR_CONTENT_DECODING_FAILED.
+            if (['content-security-policy', 'x-frame-options', 'content-encoding'].includes(k)) return;
+            if (k === 'content-length' && upstreamEncoding) return;
+            res.setHeader(key, val);
           });
           res.setHeader('Access-Control-Allow-Origin', '*');
           res.setHeader('Access-Control-Expose-Headers', '*');

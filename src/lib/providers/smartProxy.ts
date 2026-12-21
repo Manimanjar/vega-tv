@@ -14,11 +14,13 @@ export class SmartProxyManager {
   private customProxyUrl: string = '';
   private isLocalProxyAvailable: boolean = false;
   private isTesting: boolean = false;
+  private edgeProxyStatus: 'unknown' | 'online' | 'offline' = 'unknown';
   private listeners: Set<(proxyUrl: string, isConnected: boolean) => void> = new Set();
 
   private constructor() {
     this.initFromStorage();
     this.probeLocalProxy();
+    this.probeEdgeProxy();
   }
 
   public static getInstance(): SmartProxyManager {
@@ -107,6 +109,38 @@ export class SmartProxyManager {
     return false;
   }
 
+  /**
+   * Probes the deployed /api/proxy edge function so the UI shows the real
+   * status instead of assuming the proxy is up on every non-GitHub-Pages host.
+   */
+  public async probeEdgeProxy(): Promise<boolean> {
+    if (typeof window === 'undefined' || window.location.hostname.includes('github.io')) {
+      this.edgeProxyStatus = 'offline';
+      this.notifyListeners(this.isProxyReady());
+      return false;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const resp = await fetch('/api/proxy', { signal: controller.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        this.edgeProxyStatus = data && data.status === 'online' ? 'online' : 'offline';
+      } else {
+        this.edgeProxyStatus = 'offline';
+      }
+    } catch {
+      this.edgeProxyStatus = 'offline';
+    }
+    this.notifyListeners(this.isProxyReady());
+    return this.edgeProxyStatus === 'online';
+  }
+
+  public getEdgeProxyStatus(): 'unknown' | 'online' | 'offline' {
+    return this.edgeProxyStatus;
+  }
+
   public subscribe(cb: (proxyUrl: string, isConnected: boolean) => void): () => void {
     this.listeners.add(cb);
     cb(this.customProxyUrl, this.isProxyReady());
@@ -139,8 +173,9 @@ export class SmartProxyManager {
 
   public isProxyReady(): boolean {
     if (this.customProxyUrl) return true;
-    if (typeof window !== 'undefined' && !window.location.hostname.includes('github.io')) return true;
-    return this.isLocalProxyAvailable;
+    if (this.isLocalProxyAvailable) return true;
+    // Only claim the deployed edge proxy is ready once it actually answered.
+    return this.edgeProxyStatus === 'online';
   }
 
   /**
@@ -309,7 +344,7 @@ export class SmartProxyManager {
   /**
    * Creates an Axios instance that routes through the proxy and sanitizes browser headers
    */
-  public createAxiosInstance(): AxiosInstance {
+  public createAxiosInstance(getBaseUrl?: () => Promise<string>): AxiosInstance {
     const inst = axios.create({
       timeout: 30000,
       headers: {
@@ -319,7 +354,7 @@ export class SmartProxyManager {
       },
     });
 
-    inst.interceptors.request.use((config) => {
+    inst.interceptors.request.use(async (config) => {
       let extraHeaders: Record<string, string> | undefined;
       if (config.headers) {
         const ref = (config.headers as any)['Referer'] || (config.headers as any)['referer'];
@@ -340,6 +375,21 @@ export class SmartProxyManager {
         config.baseURL = undefined;
       } else if (config.baseURL) {
         config.baseURL = undefined;
+      }
+
+      // Providers sometimes call axios.get('/path') with no baseURL set.
+      // A relative URL must never reach the proxy (it would be proxied as
+      // "%2Fpath%2F" and always fail), so resolve it against the provider's
+      // real base URL first.
+      if (getBaseUrl && fullUrl.startsWith('/') && !fullUrl.startsWith('//')) {
+        try {
+          const base = await getBaseUrl();
+          if (base) {
+            fullUrl = `${base.replace(/\/+$/, '')}/${fullUrl.replace(/^\/+/, '')}`;
+          }
+        } catch {
+          // leave the URL untouched; the provider call will surface the error
+        }
       }
 
       // Serialize config.params onto fullUrl before formatting with proxy
