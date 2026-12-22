@@ -975,13 +975,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         startLevel: -1,
         capLevelToPlayerSize: false,
         testBandwidth: true,
-        manifestLoadingTimeOut: 20000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingTimeOut: 20000,
-        fragLoadingTimeOut: 30000,
+        manifestLoadingTimeOut: 10000,
+        manifestLoadingMaxRetry: 1,
+        levelLoadingTimeOut: 12000,
+        levelLoadingMaxRetry: 2,
+        fragLoadingTimeOut: 20000,
+        fragLoadingMaxRetry: 2,
       });
       hlsRef.current = hls;
-      let netRetries = 0;
       let mediaRetries = 0;
       let failedOver = false;
 
@@ -1088,19 +1089,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (!data.fatal) return;
         const detail = data.details || 'unknown';
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          // hls.js already retried internally before surfacing a fatal error.
+          // Calling startLoad() after a fatal manifest failure does nothing and
+          // left the player stuck on "Loading stream..." forever; fail over to
+          // the alternate route, then to the next candidate server, then fail.
           if (tryFailover()) return;
-          if (netRetries < 2) {
-            netRetries++;
-            const delay = 600 * netRetries;
-            setTimeout(() => {
-              if (hlsRef.current === hls) {
-                try {
-                  hls.startLoad();
-                } catch {}
-              }
-            }, delay);
-            return;
-          }
           if (tryAutoNextStream()) return;
           setIsBuffering(false);
           setErrorMessage(
