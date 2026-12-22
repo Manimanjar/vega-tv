@@ -66,7 +66,8 @@ function sortStreams(streams: Stream[], preferredQuality: string): Stream[] {
     else if (s.type === 'mp4' || /\.mp4(\?|$)/i.test(s.link)) total += 90;
     else total += 60;
     total += height / 12; // 2160 -> 180, 1080 -> 90, 720 -> 60
-    if (mkv && height >= 1440) total -= 100; // 4K MKV still not browser playable
+    // Among equally (un)playable MKV servers, prefer the highest resolution for
+    // external players (VLC) rather than dropping down to 1080p.
     if (preferredHeight > 0 && height === preferredHeight) total += 25;
     return total;
   };
