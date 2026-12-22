@@ -512,7 +512,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const s = stateRef.current;
     const count = s.streams.length;
     if (count <= 1) return false;
-    if (s.currentTime > 5 || autoSwitchCountRef.current >= 4) return false;
+    if (s.currentTime > 5 || autoSwitchCountRef.current >= 8) return false;
     const attempted = attemptedStreamsRef.current;
     if (attempted.has(s.currentStreamIndex)) return false;
     attempted.add(s.currentStreamIndex);
