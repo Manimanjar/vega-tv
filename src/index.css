@@ -100,3 +100,85 @@ body {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* ---------- Enhanced player animations ---------- */
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 16px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+.animate-sheet-in {
+  animation: sheet-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes hud-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+}
+.animate-hud {
+  animation: hud-pop 1.4s ease-out both;
+}
+
+@keyframes seek-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+.animate-seek-flash {
+  animation: seek-flash 0.65s ease-out both;
+}
+
+@keyframes player-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.animate-player-fade {
+  animation: player-fade-in 0.5s ease-out both;
+}
+
+/* Video surface: crisp scaling on 4K displays */
+.vega-video {
+  image-rendering: auto;
+  transform: translateZ(0);
+  will-change: transform, filter;
+}
+
+.vega-subtitle-line {
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.8);
+  line-height: 1.32;
+  white-space: pre-line;
+  text-align: center;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}

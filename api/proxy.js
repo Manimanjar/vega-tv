@@ -141,12 +141,34 @@ export default async function handler(request) {
       upstreamHeaders.set('Range', range);
     }
 
-    const upstreamResponse = await fetch(cleanTargetUrl, {
-      method: request.method,
-      headers: upstreamHeaders,
-      body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
-      redirect: 'follow',
-    });
+    const upstreamFetch = (hdrs) =>
+      fetch(cleanTargetUrl, {
+        method: request.method,
+        headers: hdrs,
+        body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
+        redirect: 'follow',
+      });
+
+    let upstreamResponse = await upstreamFetch(upstreamHeaders);
+
+    // Some CDNs reject requests that carry a Referer/Origin (hotlink
+    // protection) and answer with an HTML 403/404 page — this is common for
+    // HLS segment hosts. Retry once without those headers before giving up.
+    const firstCt = (upstreamResponse.headers.get('content-type') || '').toLowerCase();
+    const blockedOrHtmlRange =
+      [401, 403, 404, 451].includes(upstreamResponse.status) ||
+      // Hotlink-protected segment hosts sometimes answer HTTP 206 with an HTML
+      // error page when a Range request carries a foreign Referer.
+      (firstCt.includes('text/html') && !!request.headers.get('range'));
+    if (blockedOrHtmlRange && (request.method === 'GET' || request.method === 'HEAD')) {
+      try {
+        await upstreamResponse.body?.cancel();
+      } catch {}
+      const retryHeaders = new Headers(upstreamHeaders);
+      retryHeaders.delete('referer');
+      retryHeaders.delete('origin');
+      upstreamResponse = await upstreamFetch(retryHeaders);
+    }
 
     // Build response headers with universal CORS
     const responseHeaders = new Headers(upstreamResponse.headers);
@@ -161,28 +183,57 @@ export default async function handler(request) {
     responseHeaders.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, DELETE, OPTIONS');
     responseHeaders.set('Access-Control-Allow-Headers', '*');
     responseHeaders.set('Access-Control-Expose-Headers', '*');
-    responseHeaders.set('Accept-Ranges', 'bytes');
+    // Only advertise range support when the upstream actually supports it.
+    if (upstreamResponse.status === 206 || upstreamResponse.headers.has('content-range')) {
+      responseHeaders.set('Accept-Ranges', 'bytes');
+    } else if (!upstreamResponse.headers.has('content-range')) {
+      responseHeaders.delete('accept-ranges');
+    }
 
     // Remove security headers that prevent iframe/video playback
     responseHeaders.delete('content-security-policy');
     responseHeaders.delete('content-security-policy-report-only');
     responseHeaders.delete('x-frame-options');
 
-    // Check if response is an M3U8 HLS playlist
+    // Check if response is an M3U8 HLS playlist. Some providers disguise
+    // playlists as .jpg/.png with image/* content-types, so also sniff small
+    // suspicious bodies instead of relying on URL/content-type alone.
     const contentType = (upstreamResponse.headers.get('content-type') || '').toLowerCase();
     const isM3u8 =
       contentType.includes('mpegurl') ||
       contentType.includes('application/x-mpegurl') ||
       cleanTargetUrl.includes('.m3u8') ||
       cleanTargetUrl.includes('m3u8');
+    const suspectPlaylist =
+      isM3u8 ||
+      contentType.startsWith('image/') ||
+      contentType.includes('text/plain') ||
+      contentType.includes('octet-stream') ||
+      /\.(m3u8|m3u|jpg|jpeg|png|txt)(\?|$)/i.test(cleanTargetUrl);
+    const lenHeader = upstreamResponse.headers.get('content-length');
+    const lenNum = lenHeader ? parseInt(lenHeader, 10) : NaN;
+    const canSniff = !isFinite(lenNum) || lenNum <= 4_000_000;
 
-    if (isM3u8 && upstreamResponse.ok && request.method === 'GET') {
-      const text = await upstreamResponse.text();
-      if (text.includes('#EXTM3U')) {
+    if (suspectPlaylist && canSniff && upstreamResponse.ok && request.method === 'GET') {
+      const rawBuf = await upstreamResponse.arrayBuffer();
+      const headBytes = new Uint8Array(rawBuf.slice(0, Math.min(rawBuf.byteLength, 64)));
+      const headText = new TextDecoder().decode(headBytes);
+      const looksM3u = headText.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U');
+      if (looksM3u) {
+        const text = new TextDecoder().decode(rawBuf);
         const targetBase = new URL(cleanTargetUrl);
         const refParam = customReferer ? `&referer=${encodeURIComponent(customReferer)}` : '';
         const origParam = customOrigin ? `&origin=${encodeURIComponent(customOrigin)}` : '';
         const proxyPath = reqUrl.pathname;
+
+        const rewriteUri = (rawUri) => {
+          try {
+            const resolved = new URL(rawUri, targetBase).href;
+            return `${reqUrl.pathname}?url=${encodeURIComponent(resolved)}${refParam}${origParam}`;
+          } catch {
+            return rawUri;
+          }
+        };
 
         const rewritten = text
           .split('\n')
@@ -190,32 +241,14 @@ export default async function handler(request) {
             const trimmed = line.trim();
             if (!trimmed) return line;
 
-            // Handle #EXT-X-KEY:METHOD=...,URI="..."
-            if (trimmed.startsWith('#EXT-X-KEY:')) {
-              const match = trimmed.match(/URI=["']?([^"',\s]+)["']?/);
-              if (match) {
-                try {
-                  const keyUrl = new URL(match[1], targetBase).href;
-                  const proxied = `${proxyPath}?url=${encodeURIComponent(keyUrl)}${refParam}${origParam}`;
-                  return trimmed.replace(match[1], proxied);
-                } catch {
-                  return line;
-                }
-              }
-            }
-
-            // Handle #EXT-X-MAP:URI="init.mp4"
-            if (trimmed.startsWith('#EXT-X-MAP:')) {
-              const match = trimmed.match(/URI=["']?([^"',\s]+)["']?/);
-              if (match) {
-                try {
-                  const segUrl = new URL(match[1], targetBase).href;
-                  const proxied = `${proxyPath}?url=${encodeURIComponent(segUrl)}${refParam}${origParam}`;
-                  return trimmed.replace(match[1], proxied);
-                } catch {
-                  return line;
-                }
-              }
+            // Rewrite URI="..." attributes in every HLS tag that carries one.
+            // This covers EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA (separate audio /
+            // subtitle renditions), EXT-X-I-FRAME-STREAM-INF, EXT-X-PART,
+            // EXT-X-PRELOAD-HINT, EXT-X-SESSION-KEY, EXT-X-SESSION-DATA, etc.
+            // Earlier code only rewrote KEY and MAP, leaving audio/subtitle
+            // playlists pointing at CORS-blocked upstream URLs.
+            if (trimmed.startsWith('#') && /URI="/i.test(trimmed)) {
+              return trimmed.replace(/URI="([^"]+)"/gi, (_m, uri) => `URI="${rewriteUri(uri)}"`);
             }
 
             // Keep all comment / directive lines untouched
@@ -224,7 +257,7 @@ export default async function handler(request) {
             // Rewrite stream/segment URIs to route through edge proxy
             try {
               const resolved = new URL(trimmed, targetBase).href;
-              return `${proxyPath}?url=${encodeURIComponent(resolved)}${refParam}${origParam}`;
+              return `${reqUrl.pathname}?url=${encodeURIComponent(resolved)}${refParam}${origParam}`;
             } catch {
               return line;
             }
@@ -232,11 +265,22 @@ export default async function handler(request) {
           .join('\n');
 
         responseHeaders.set('Content-Type', 'application/vnd.apple.mpegurl');
+        // The rewritten playlist is larger than the upstream body, so the
+        // upstream Content-Length must not be forwarded (browsers would
+        // truncate the manifest to the old byte count).
+        responseHeaders.delete('content-length');
+        responseHeaders.delete('content-encoding');
         return new Response(rewritten, {
           status: 200,
           headers: responseHeaders,
         });
       }
+      // Not a playlist: return the buffered (image/octet-stream) body as-is
+      return new Response(rawBuf, {
+        status: upstreamResponse.status,
+        statusText: upstreamResponse.statusText,
+        headers: responseHeaders,
+      });
     }
 
     // Direct stream piping via Web Streams (zero memory buffer, line rate)

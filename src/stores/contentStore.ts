@@ -225,7 +225,7 @@ export const useContentStore = create<ContentStoreState>((set, get) => ({
 
       // 7-second safety timeout so UI never freezes on shimmer
       const timeoutPromise = new Promise<null>((resolve) =>
-        setTimeout(() => resolve(null), 7000)
+        setTimeout(() => resolve(null), 30000)
       );
 
       const detail = await Promise.race([metaPromise, timeoutPromise]);

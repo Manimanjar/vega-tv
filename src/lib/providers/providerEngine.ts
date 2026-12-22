@@ -31,6 +31,8 @@ export class ProviderEngine {
   private static instance: ProviderEngine;
   private loadedProviders: Map<string, LoadedProvider> = new Map();
   private manifests: Map<string, ProviderManifest[]> = new Map();
+  private metaCache: Map<string, { at: number; data: Info }> = new Map();
+  private metaInFlight: Map<string, Promise<Info>> = new Map();
   private dynamicUrls: Record<string, { name: string; url: string }> = {};
   private urlsLoaded: boolean = false;
 
@@ -86,7 +88,14 @@ export class ProviderEngine {
   public createProxiedFetch(getBaseUrl?: () => Promise<string>): typeof fetch {
     return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       let url = typeof input === 'string' ? input : input.toString();
-      if (getBaseUrl && url.startsWith('/') && !url.startsWith('//')) {
+      const isRelative =
+        !!url &&
+        !url.startsWith('http://') &&
+        !url.startsWith('https://') &&
+        !url.startsWith('//') &&
+        !url.startsWith('data:') &&
+        !url.startsWith('blob:');
+      if (getBaseUrl && isRelative) {
         try {
           const base = await getBaseUrl();
           if (base) url = `${base.replace(/\/+$/, '')}/${url.replace(/^\/+/, '')}`;
@@ -358,12 +367,22 @@ export class ProviderEngine {
       };
     }
 
+    const isZendaSource =
+      cleanSource.includes('Zenda-Cross/vega-providers') ||
+      cleanSource === ZENDA_SOURCE_URL;
+
     const fetchDistFile = async (fileName: string): Promise<string> => {
       const candidatePaths = [
         `${cleanSource}/dist/${providerValue}/${fileName}`,
         cleanSource.replace('cdn.jsdelivr.net', 'fastly.jsdelivr.net') + `/dist/${providerValue}/${fileName}`,
-        `https://raw.githubusercontent.com/Zenda-Cross/vega-providers/main/dist/${providerValue}/${fileName}`,
       ];
+      // Only fall back to the official Zenda repo for the official source;
+      // a custom source must never silently execute code from another repo.
+      if (isZendaSource) {
+        candidatePaths.push(
+          `https://raw.githubusercontent.com/Zenda-Cross/vega-providers/main/dist/${providerValue}/${fileName}`
+        );
+      }
 
       for (const fileUrl of candidatePaths) {
         try {
@@ -378,7 +397,7 @@ export class ProviderEngine {
       }
 
       // Try proxied fetch fallback
-      for (const fileUrl of candidatePaths.slice(0, 2)) {
+      for (const fileUrl of candidatePaths) {
         try {
           const proxyResp = await smartProxy.fetchWithFailover(fileUrl);
           if (proxyResp.ok) {
@@ -552,7 +571,11 @@ export class ProviderEngine {
       streamFn,
     };
 
-    this.loadedProviders.set(cacheKey, loaded);
+    // Do not cache a completely empty load: a transient network failure must
+    // not permanently brick the provider for the rest of the session.
+    if (catalogCode || postsCode || metaCode || episodesCode || streamCode) {
+      this.loadedProviders.set(cacheKey, loaded);
+    }
     return loaded;
   }
 
@@ -563,17 +586,28 @@ export class ProviderEngine {
     const loaded = await this.loadProvider(providerValue, sourceUrl);
     if (loaded.catalogFn) {
       const ctx = this.createContext(providerValue);
+      let lastErr: any = null;
       try {
         const catalog = await loaded.catalogFn(ctx);
         if (Array.isArray(catalog) && catalog.length > 0) return catalog;
-      } catch {
+      } catch (e1) {
+        lastErr = e1;
         try {
           const catalog2 = await (loaded.catalogFn as any)({
             providerContext: ctx,
             signal: new AbortController().signal,
           });
           if (Array.isArray(catalog2) && catalog2.length > 0) return catalog2;
-        } catch {}
+        } catch (e2) {
+          lastErr = e2;
+        }
+      }
+      // Surface a real failure instead of silently returning a fake category
+      // that then yields empty posts. An empty (but successful) catalog still
+      // falls back to Featured below.
+      if (lastErr) {
+        const msg = lastErr?.message || String(lastErr);
+        throw new Error(`Failed to load categories from ${providerValue}: ${msg}`);
       }
     }
     return [{ title: 'Featured', filter: '' }];
@@ -654,6 +688,34 @@ export class ProviderEngine {
     link: string,
     sourceUrl?: string
   ): Promise<Info> {
+    const key = `${providerValue}|${sourceUrl || ''}|${link}`;
+    const cached = this.metaCache.get(key);
+    if (cached && Date.now() - cached.at < 3 * 60 * 1000) {
+      return cached.data;
+    }
+    const pending = this.metaInFlight.get(key);
+    if (pending) return pending;
+    const promise = this.fetchMeta(providerValue, link, sourceUrl)
+      .then((data) => {
+        this.metaCache.set(key, { at: Date.now(), data });
+        if (this.metaCache.size > 40) {
+          const oldest = this.metaCache.keys().next().value;
+          if (oldest !== undefined) this.metaCache.delete(oldest);
+        }
+        return data;
+      })
+      .finally(() => {
+        this.metaInFlight.delete(key);
+      });
+    this.metaInFlight.set(key, promise);
+    return promise;
+  }
+
+  private async fetchMeta(
+    providerValue: string,
+    link: string,
+    sourceUrl?: string
+  ): Promise<Info> {
     const loaded = await this.loadProvider(providerValue, sourceUrl);
     const ctx = this.createContext(providerValue);
     const baseUrl = await ctx.getBaseUrl();
@@ -729,7 +791,7 @@ export class ProviderEngine {
                         const el = $(element);
                         const text = el.text().trim();
                         if (/episodes?\s*[:\d\-]/i.test(text) || /e\d{1,3}\b/i.test(text) || /^episode\s*\d+/i.test(text)) {
-                          const title = text.replace(/\s+/g, ' ').trim().replace(/^[-:\s]+|[-:\s]+$/g, '').replace(/^episodes?\s*:\s*/i, 'Episode ');
+                          const title = text.replace(/\s+/g, ' ').trim().replace(/^(?:\s|:|-)+|(?:\s|:|-)+$/g, '').replace(/^episodes?\s*:\s*/i, 'Episode ');
                           let nextP = el.next();
                           for (; nextP.length && !nextP.is('p') && !nextP.find('a[href]').length;) {
                             if (nextP.is('h1, h2, h3, h4, h5, h6')) break;
@@ -772,26 +834,12 @@ export class ProviderEngine {
       }
     }
 
-    // Direct fallback meta
-    return {
-      title: link.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
-      synopsis: 'Video stream ready for high-speed playback.',
-      image: '',
-      poster: '',
-      type: 'movie',
-      linkList: [
-        {
-          title: 'Direct Video Streams',
-          directLinks: [
-            {
-              title: 'Play Stream',
-              link,
-              type: 'movie',
-            },
-          ],
-        },
-      ],
-    };
+    // No fabricated metadata: if the provider's meta module failed or is
+    // missing, surface an honest error instead of inventing a fake detail page
+    // with a "Play Stream" button that points at an HTML page.
+    throw new Error(
+      `Could not load details for this title from provider "${providerValue}". The provider may be temporarily unavailable.`
+    );
   }
 
   /**
@@ -824,12 +872,43 @@ export class ProviderEngine {
             s.type === 'm3u8' ||
             streamLink.includes('.m3u8') ||
             streamLink.includes('m3u8');
+
+          // Providers frequently hard-code quality (e.g. "1080") even when the
+          // actual file name is 2160p/4K or 1440p. Infer the resolution from
+          // the URL/server text and upgrade the label when it is higher, so
+          // 4K streams are sorted and labelled correctly.
+          const hintText = (() => {
+            const raw = `${streamLink} ${(s as any).title || ''} ${s.quality || ''} ${s.server || ''}`;
+            try {
+              return decodeURIComponent(raw);
+            } catch {
+              return raw;
+            }
+          })();
+          const parseRes = (txt: string): number => {
+            if (/2160|3840x2160|\b4k\b|uhd/i.test(txt)) return 2160;
+            if (/1440|2560x1440|\b2k\b/i.test(txt)) return 1440;
+            if (/1080|1920x1080|\bfhd\b/i.test(txt)) return 1080;
+            if (/720|1280x720|\bhd\b/i.test(txt)) return 720;
+            if (/480|854x480|\bsd\b/i.test(txt)) return 480;
+            if (/360|640x360/i.test(txt)) return 360;
+            return 0;
+          };
+          const hintRes = parseRes(hintText);
+          const currentRes = parseRes(String(s.quality || ''));
+          const labelFor = (r: number) =>
+            r === 2160 ? '2160p (4K)' : r === 1440 ? '1440p (2K)' : r > 0 ? `${r}p` : '';
+          const finalQuality =
+            hintRes > currentRes && hintRes >= 1440
+              ? labelFor(hintRes)
+              : s.quality || (hintRes ? labelFor(hintRes) : isHls ? 'Auto' : '1080p');
+
           return {
             ...s,
             link: streamLink,
             type: isHls ? 'm3u8' : s.type || 'mp4',
             server: s.server || 'Direct Server',
-            quality: s.quality || (isHls ? 'Auto' : '1080'),
+            quality: finalQuality,
           };
         });
     };

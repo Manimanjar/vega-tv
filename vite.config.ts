@@ -29,6 +29,27 @@ function localProxyPlugin(): Plugin {
           }
 
           const parsedTarget = new URL(targetUrl);
+          if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            return res.end(JSON.stringify({ error: 'Unsupported protocol' }));
+          }
+          const host = parsedTarget.hostname.toLowerCase();
+          const isPrivate =
+            host === 'localhost' ||
+            host === '[::1]' ||
+            host.endsWith('.local') ||
+            /^127\./.test(host) ||
+            /^10\./.test(host) ||
+            /^192\.168\./.test(host) ||
+            /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+            /^169\.254\./.test(host) ||
+            host === '0.0.0.0';
+          if (isPrivate) {
+            res.statusCode = 403;
+            res.setHeader('Content-Type', 'application/json');
+            return res.end(JSON.stringify({ error: 'Target host not allowed' }));
+          }
           const customReferer = reqUrl.searchParams.get('referer');
           const customOrigin = reqUrl.searchParams.get('origin');
 
@@ -54,10 +75,32 @@ function localProxyPlugin(): Plugin {
             fetchHeaders['Range'] = req.headers.range as string;
           }
 
-          const upstream = await fetch(targetUrl, {
-            headers: fetchHeaders,
-            method: req.method,
-          });
+          const doUpstreamFetch = (headers: Record<string, string>) =>
+            fetch(targetUrl, {
+              headers,
+              method: req.method,
+              body: req.method !== 'GET' && req.method !== 'HEAD' ? (req as any) : undefined,
+              // @ts-ignore Node fetch requires duplex for streaming request bodies
+              duplex: 'half',
+            } as any);
+
+          let upstream = await doUpstreamFetch(fetchHeaders);
+          // Retry without Referer/Origin when a hotlink-protected host rejects
+          // the injected headers with an HTML 403/404 response.
+          const firstCt = (upstream.headers.get('content-type') || '').toLowerCase();
+          if (
+            ([401, 403, 404, 451].includes(upstream.status) ||
+              (firstCt.includes('text/html') && !!req.headers.range)) &&
+            (req.method === 'GET' || req.method === 'HEAD')
+          ) {
+            try {
+              await upstream.body?.cancel();
+            } catch {}
+            const retryHeaders = { ...fetchHeaders };
+            delete retryHeaders['Referer'];
+            delete retryHeaders['Origin'];
+            upstream = await doUpstreamFetch(retryHeaders);
+          }
 
           res.statusCode = upstream.status;
           const upstreamEncoding = upstream.headers.get('content-encoding');
@@ -78,14 +121,35 @@ function localProxyPlugin(): Plugin {
             contentType.includes('mpegurl') ||
             targetUrl.includes('.m3u8') ||
             targetUrl.includes('m3u8');
+          const suspectPlaylist =
+            isM3u8 ||
+            contentType.startsWith('image/') ||
+            contentType.includes('text/plain') ||
+            contentType.includes('octet-stream') ||
+            /\.(m3u8|m3u|jpg|jpeg|png|txt)(\?|$)/i.test(targetUrl);
+          const lenHeader = upstream.headers.get('content-length');
+          const lenNum = lenHeader ? parseInt(lenHeader, 10) : NaN;
+          const canSniff = !isFinite(lenNum) || lenNum <= 4_000_000;
 
-          if (isM3u8 && upstream.ok && req.method === 'GET') {
-            const text = await upstream.text();
-            if (text.includes('#EXTM3U')) {
+          if (suspectPlaylist && canSniff && upstream.ok && req.method === 'GET') {
+            const rawBuf = await upstream.arrayBuffer();
+            const headBytes = new Uint8Array(rawBuf.slice(0, Math.min(rawBuf.byteLength, 64)));
+            const headText = new TextDecoder().decode(headBytes);
+            const looksM3u = headText.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U');
+            if (looksM3u) {
+              const text = new TextDecoder().decode(rawBuf);
               const targetBase = new URL(targetUrl);
               const refParam = customReferer ? `&referer=${encodeURIComponent(customReferer)}` : '';
               const origParam = customOrigin ? `&origin=${encodeURIComponent(customOrigin)}` : '';
               const proxyPath = '/api/proxy';
+              const rewriteUri = (rawUri: string) => {
+                try {
+                  const resolved = new URL(rawUri, targetBase).href;
+                  return `${proxyPath}?url=${encodeURIComponent(resolved)}${refParam}${origParam}`;
+                } catch {
+                  return rawUri;
+                }
+              };
 
               const rewritten = text
                 .split('\n')
@@ -93,19 +157,10 @@ function localProxyPlugin(): Plugin {
                   const trimmed = line.trim();
                   if (!trimmed) return line;
 
-                  if (trimmed.startsWith('#EXT-X-KEY:') || trimmed.startsWith('#EXT-X-MAP:')) {
-                    const match = trimmed.match(/URI=["']?([^"',\s]+)["']?/);
-                    if (match) {
-                      try {
-                        const resolved = new URL(match[1], targetBase).href;
-                        return trimmed.replace(
-                          match[1],
-                          `${proxyPath}?url=${encodeURIComponent(resolved)}${refParam}${origParam}`
-                        );
-                      } catch {
-                        return line;
-                      }
-                    }
+                  // Rewrite every URI="..." attribute (KEY, MAP, MEDIA,
+                  // I-FRAME-STREAM-INF, PART, PRELOAD-HINT, ...)
+                  if (trimmed.startsWith('#') && /URI="/i.test(trimmed)) {
+                    return trimmed.replace(/URI="([^"]+)"/gi, (_m, uri) => `URI="${rewriteUri(uri)}"`);
                   }
 
                   if (trimmed.startsWith('#')) return line;
@@ -120,12 +175,35 @@ function localProxyPlugin(): Plugin {
                 .join('\n');
 
               res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+              res.removeHeader('content-length');
+              res.removeHeader('content-encoding');
               return res.end(rewritten);
             }
+            // Not a playlist: return the buffered body as-is
+            res.removeHeader('content-length');
+            res.setHeader('Content-Length', String(rawBuf.byteLength));
+            return res.end(Buffer.from(rawBuf));
           }
 
-          const arrayBuffer = await upstream.arrayBuffer();
-          return res.end(Buffer.from(arrayBuffer));
+          // Stream large media bodies instead of buffering a whole movie in RAM.
+          if (upstream.body) {
+            const { Readable } = await import('node:stream');
+            const nodeStream = Readable.fromWeb(upstream.body as any);
+            nodeStream.on('error', () => {
+              try {
+                res.end();
+              } catch {}
+            });
+            req.on('close', () => {
+              try {
+                nodeStream.destroy();
+              } catch {}
+            });
+            nodeStream.pipe(res);
+            return;
+          }
+          res.end();
+          return;
         } catch (e: any) {
           res.statusCode = 502;
           res.setHeader('Content-Type', 'application/json');

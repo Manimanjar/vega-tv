@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { formatClock } from './subtitleUtils';
 
 interface ProgressBarProps {
   currentTime: number;
@@ -16,95 +17,143 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
   navSection = 'player-controls',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [hoverPosition, setHoverPosition] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+  const [dragTime, setDragTime] = useState<number | null>(null);
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
 
-  const safeDuration = duration > 0 ? duration : 1;
-  const currentPercent = Math.min(100, Math.max(0, (currentTime / safeDuration) * 100));
+  const safeDuration = duration > 0 && isFinite(duration) ? duration : 1;
+  const displayTime = dragTime !== null ? dragTime : currentTime;
+  const currentPercent = Math.min(100, Math.max(0, (displayTime / safeDuration) * 100));
   const bufferedPercent = Math.min(100, Math.max(0, (buffered / safeDuration) * 100));
+  const previewTime = hoverTime !== null ? hoverTime : dragTime;
 
-  const formatTime = (seconds: number) => {
-    if (isNaN(seconds) || seconds < 0) return '0:00';
-    const hrs = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-    if (hrs > 0) {
-      return `${hrs}:${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
-    }
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+  const timeFromEvent = (clientX: number): number => {
+    const rect = containerRef.current!.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return ratio * safeDuration;
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onSeek(ratio * safeDuration);
+    if (!containerRef.current || duration <= 0) return;
+    e.stopPropagation();
+    try {
+      containerRef.current.setPointerCapture(e.pointerId);
+    } catch {}
+    draggingRef.current = true;
+    const t = timeFromEvent(e.clientX);
+    setDragTime(t);
+    setHoverTime(t);
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!containerRef.current) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    setHoverPosition(ratio * safeDuration);
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!containerRef.current || duration <= 0) return;
+    const t = timeFromEvent(e.clientX);
+    setHoverTime(t);
+    if (draggingRef.current) setDragTime(t);
   };
 
-  const handleMouseLeave = () => {
-    setHoverPosition(null);
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!containerRef.current) return;
+    try {
+      containerRef.current.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (draggingRef.current) {
+      draggingRef.current = false;
+      const t = dragTime !== null ? dragTime : timeFromEvent(e.clientX);
+      setDragTime(null);
+      onSeek(t);
+    }
+    if (e.pointerType !== 'mouse') setHoverTime(null);
+  };
+
+  const handlePointerCancel = () => {
+    draggingRef.current = false;
+    setDragTime(null);
+    setHoverTime(null);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (duration <= 0) return;
+    let handled = true;
+    if (e.key === 'ArrowLeft') {
+      onSeek(Math.max(0, currentTime - 10));
+    } else if (e.key === 'ArrowRight') {
+      onSeek(Math.min(safeDuration, currentTime + 10));
+    } else if (e.key === 'Home') {
+      onSeek(0);
+    } else if (e.key === 'End') {
+      onSeek(Math.max(0, safeDuration - 1));
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      onSeek(displayTime);
+    } else {
+      handled = false;
+    }
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   return (
     <div
       ref={containerRef}
       role="slider"
+      tabIndex={0}
       aria-label="Video progress"
       aria-valuemin={0}
-      aria-valuemax={duration}
-      aria-valuenow={currentTime}
+      aria-valuemax={Math.round(safeDuration)}
+      aria-valuenow={Math.round(displayTime)}
       data-focusable="true"
       data-nav-section={navSection}
       onPointerDown={handlePointerDown}
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          onSeek(Math.max(0, currentTime - 10));
-        } else if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          onSeek(Math.min(safeDuration, currentTime + 10));
-        }
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onPointerLeave={() => {
+        if (!draggingRef.current) setHoverTime(null);
       }}
-      className="relative w-full h-8 flex items-center cursor-pointer group focus:outline-none"
+      onKeyDown={handleKeyDown}
+      onClick={(e) => e.stopPropagation()}
+      className="relative w-full h-9 flex items-center cursor-pointer group focus:outline-none touch-none select-none"
     >
-      {/* Background track */}
-      <div className="w-full h-1.5 group-hover:h-2.5 bg-white/20 rounded-full overflow-hidden transition-all duration-200">
-        {/* Buffered indicator */}
+      {/* Time tooltip */}
+      {previewTime !== null && duration > 0 && (
         <div
-          className="h-full bg-white/30 rounded-full transition-all duration-200"
-          style={{ width: `${bufferedPercent}%` }}
-        />
-      </div>
-
-      {/* Played progress fill */}
-      <div
-        className="absolute top-1/2 -translate-y-1/2 left-0 h-1.5 group-hover:h-2.5 bg-vega-ctaPrimary rounded-full transition-all duration-75"
-        style={{ width: `${currentPercent}%` }}
-      />
-
-      {/* Scrubber thumb */}
-      <div
-        className="absolute top-1/2 -translate-y-1/2 w-4 h-4 bg-vega-ctaPrimary rounded-full shadow-lg scale-0 group-hover:scale-100 group-focus:scale-100 transition-transform duration-150 -ml-2"
-        style={{ left: `${currentPercent}%` }}
-      />
-
-      {/* Time hover tooltip */}
-      {hoverPosition !== null && (
-        <div
-          className="absolute -top-7 transform -translate-x-1/2 px-2 py-0.5 bg-black/80 text-white text-xs rounded border border-white/10 pointer-events-none"
-          style={{ left: `${(hoverPosition / safeDuration) * 100}%` }}
+          className="absolute -top-3 -translate-x-1/2 px-2 py-1 bg-black/90 text-white text-[11px] font-mono font-semibold rounded-lg border border-white/15 pointer-events-none whitespace-nowrap shadow-lg z-10"
+          style={{
+            left: `${Math.min(97, Math.max(3, (previewTime / safeDuration) * 100))}%`,
+          }}
         >
-          {formatTime(hoverPosition)}
+          {formatClock(previewTime)}
         </div>
       )}
+
+      {/* Rail */}
+      <div className="relative w-full rounded-full pointer-events-none">
+        <div className="w-full h-1 sm:h-1.5 group-hover:h-2 bg-white/20 rounded-full overflow-hidden transition-all duration-200">
+          {/* Buffered range */}
+          <div
+            className="h-full bg-white/35 rounded-full"
+            style={{ width: `${bufferedPercent}%` }}
+          />
+        </div>
+
+        {/* Played fill */}
+        <div
+          className="absolute top-1/2 -translate-y-1/2 left-0 h-1 sm:h-1.5 group-hover:h-2 bg-vega-ctaPrimary rounded-full"
+          style={{ width: `${currentPercent}%` }}
+        />
+
+        {/* Scrubber thumb */}
+        <div
+          className={`absolute top-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_10px_rgba(255,255,255,0.7)] border-2 border-black/30 transition-transform duration-150 ${
+            dragTime !== null
+              ? 'w-5 h-5 scale-110'
+              : 'w-4 h-4 scale-0 group-hover:scale-100 group-focus:scale-100'
+          }`}
+          style={{ left: `calc(${currentPercent}% - ${dragTime !== null ? 10 : 8}px)` }}
+        />
+      </div>
     </div>
   );
 };

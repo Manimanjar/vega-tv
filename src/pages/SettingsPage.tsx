@@ -333,7 +333,9 @@ export const SettingsPage: React.FC = () => {
               onChange={(e) => setDefaultQuality(e.target.value as any)}
               className="bg-vega-surface2 text-white px-4 py-2 rounded-2xl border border-white/10 text-xs font-semibold cursor-pointer"
             >
-              <option value="auto">Auto (Best)</option>
+              <option value="auto">Auto (Adaptive Best)</option>
+              <option value="2160p">2160p / 4K UHD</option>
+              <option value="1440p">1440p / 2K QHD</option>
               <option value="1080p">1080p FHD</option>
               <option value="720p">720p HD</option>
               <option value="480p">480p SD</option>

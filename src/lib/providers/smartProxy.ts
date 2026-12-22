@@ -224,14 +224,22 @@ export class SmartProxyManager {
       cleanTarget = cleanTarget.replace('hubcloud.club', 'hubcloud.mov');
     }
 
-    // If already routed through proxy, don't double proxy
-    if (cleanTarget.includes('?url=') || cleanTarget.includes('/api/proxy')) {
+    // If already routed through our own proxy, don't double proxy. Only treat
+    // it as already-proxied when it actually starts with a known proxy
+    // endpoint; a media URL that merely carries a ?url= query parameter (very
+    // common for signed CDN links) must still be proxied.
+    const configuredProxy = this.customProxyUrl.replace(/\/+$/, '');
+    const isAlreadyProxied =
+      cleanTarget.startsWith('/api/proxy') ||
+      (configuredProxy && cleanTarget.startsWith(configuredProxy)) ||
+      /^https?:\/\/[^/]+\/api\/proxy\?url=/.test(cleanTarget);
+    if (isAlreadyProxied) {
       return cleanTarget;
     }
 
     // 1. User configured proxy or detected local proxy
-    if (this.customProxyUrl && !this.customProxyUrl.includes('cors-proxy.workers.dev')) {
-      const clean = this.customProxyUrl.replace(/\/+$/, '');
+    if (configuredProxy && !configuredProxy.includes('cors-proxy.workers.dev')) {
+      const clean = configuredProxy;
       const separator = clean.includes('?') ? '&' : '?';
       if (clean.includes('?url=') || clean.endsWith('=')) {
         return `${clean}${encodeURIComponent(cleanTarget)}${refParam}${origParam}`;
@@ -325,17 +333,49 @@ export class SmartProxyManager {
    * Fetch with automatic failover and timeout
    */
   public async fetchWithFailover(url: string, init?: RequestInit): Promise<Response> {
+    // Absolutize protocol-relative URLs
+    if (url.startsWith('//')) url = `https:${url}`;
     if (this.isDirectCorsFriendly(url)) {
       return await fetch(url, init);
     }
 
-    const proxiedUrl = this.formatUrl(url);
-    try {
-      const res = await fetch(proxiedUrl, init);
-      if (res.ok || res.status === 206) return res;
-    } catch (err) {
-      // Fallback: try direct fetch
-      console.warn(`[SmartProxy] Proxy fetch failed for ${url}, trying direct:`, err);
+    // Forward caller-provided Referer/Origin to the proxy as query params so
+    // upstream CDNs that require them keep working.
+    const rawHeaders = (init?.headers || {}) as Record<string, string>;
+    const proxyHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (typeof v === 'string') proxyHeaders[k] = v;
+    }
+    if (typeof (init?.headers as any)?.forEach === 'function') {
+      (init!.headers as any).forEach((value: string, key: string) => {
+        if (typeof value === 'string') proxyHeaders[key] = value;
+      });
+    }
+
+    const proxiedUrl = this.formatUrl(url, proxyHeaders);
+    // Browser fetch forbids setting Referer/Origin/User-Agent on cross-origin
+    // requests (they are ignored or trigger preflight). The proxy injects them
+    // server-side from the query params instead.
+    const cleanInit: RequestInit | undefined = init
+      ? {
+          ...init,
+          headers: Object.fromEntries(
+            Object.entries(proxyHeaders).filter(
+              ([k]) =>
+                !['referer', 'origin', 'user-agent', 'host', 'cookie'].includes(k.toLowerCase())
+            )
+          ),
+        }
+      : init;
+
+    if (proxiedUrl !== url) {
+      try {
+        const res = await fetch(proxiedUrl, cleanInit);
+        if (res.ok || res.status === 206) return res;
+      } catch (err) {
+        // Fallback: try direct fetch
+        console.warn(`[SmartProxy] Proxy fetch failed for ${url}, trying direct:`, err);
+      }
     }
 
     return await fetch(url, init);
@@ -377,11 +417,19 @@ export class SmartProxyManager {
         config.baseURL = undefined;
       }
 
-      // Providers sometimes call axios.get('/path') with no baseURL set.
-      // A relative URL must never reach the proxy (it would be proxied as
-      // "%2Fpath%2F" and always fail), so resolve it against the provider's
-      // real base URL first.
-      if (getBaseUrl && fullUrl.startsWith('/') && !fullUrl.startsWith('//')) {
+      // Providers sometimes call axios.get('/path') or axios.get('path') with
+      // no baseURL set. A relative URL must never reach the proxy directly
+      // (it would be proxied as "%2Fpath%2F" and always fail), so resolve it
+      // against the provider's real base URL first.
+      if (
+        getBaseUrl &&
+        fullUrl &&
+        !fullUrl.startsWith('http://') &&
+        !fullUrl.startsWith('https://') &&
+        !fullUrl.startsWith('//') &&
+        !fullUrl.startsWith('data:') &&
+        !fullUrl.startsWith('blob:')
+      ) {
         try {
           const base = await getBaseUrl();
           if (base) {

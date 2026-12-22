@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 export interface SettingsState {
   corsProxyUrl: string;
-  defaultQuality: 'auto' | '1080p' | '720p' | '480p';
+  defaultQuality: 'auto' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   bufferSize: number; // in seconds
   autoPlayNext: boolean;
   playbackSpeed: number;
@@ -11,7 +11,7 @@ export interface SettingsState {
   
   // Actions
   setCorsProxyUrl: (url: string) => void;
-  setDefaultQuality: (q: 'auto' | '1080p' | '720p' | '480p') => void;
+  setDefaultQuality: (q: 'auto' | '2160p' | '1440p' | '1080p' | '720p' | '480p') => void;
   setBufferSize: (size: number) => void;
   setAutoPlayNext: (val: boolean) => void;
   setPlaybackSpeed: (speed: number) => void;

@@ -114,7 +114,7 @@ const FALLBACK_MANIFESTS: ProviderManifest[] = [
   {
     display_name: 'MovieBox Web',
     value: 'movieBoxWeb',
-    version: '2.10',
+    version: '2.16',
     icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/movieBoxWeb.png',
     type: 'global',
     disabled: false,
@@ -123,16 +123,16 @@ const FALLBACK_MANIFESTS: ProviderManifest[] = [
   {
     display_name: 'MultiStream',
     value: 'autoEmbed',
-    version: '3.12',
+    version: '3.13',
     icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/autoEmbed.png',
     type: 'global',
     disabled: false,
     hasSettings: true,
   },
   {
-    display_name: '4K HD Hub',
+    display_name: '4khdHub',
     value: '4khdhub',
-    version: '2.1',
+    version: '2.22',
     icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/4khdhub.png',
     type: 'global',
     disabled: false,
@@ -141,44 +141,8 @@ const FALLBACK_MANIFESTS: ProviderManifest[] = [
   {
     display_name: 'KatMoviesHd',
     value: 'katmovies',
-    version: '2.4',
+    version: '1.41',
     icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/katmovies.png',
-    type: 'global',
-    disabled: false,
-    hasSettings: true,
-  },
-  {
-    display_name: 'DramaCool',
-    value: 'dramacool',
-    version: '2.0',
-    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/dramacool.png',
-    type: 'global',
-    disabled: false,
-    hasSettings: true,
-  },
-  {
-    display_name: 'ExtraFlix',
-    value: 'extraflix',
-    version: '2.0',
-    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/extraflix.png',
-    type: 'global',
-    disabled: false,
-    hasSettings: true,
-  },
-  {
-    display_name: 'Castle TV',
-    value: 'castle',
-    version: '2.0',
-    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/castle.png',
-    type: 'global',
-    disabled: false,
-    hasSettings: true,
-  },
-  {
-    display_name: 'VMovies',
-    value: 'vega',
-    version: '2.52',
-    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
     type: 'global',
     disabled: false,
     hasSettings: true,
@@ -186,13 +150,91 @@ const FALLBACK_MANIFESTS: ProviderManifest[] = [
   {
     display_name: 'HdHub4u',
     value: 'hdhub4u',
-    version: '2.0',
+    version: '2.31',
     icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/hdhub4u.png',
     type: 'global',
     disabled: false,
     hasSettings: true,
   },
+  {
+    display_name: 'VMovies',
+    value: 'vega',
+    version: '2.54',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/vega.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: true,
+  },
+  {
+    display_name: 'DramaCool',
+    value: 'dramacool',
+    version: '1.5',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/dramacool.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: false,
+  },
+  {
+    display_name: 'MoviezWap',
+    value: 'moviezwap',
+    version: '1.4',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/moviezwap.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: false,
+  },
+  {
+    display_name: 'MovieLinkBD',
+    value: 'movielinkdb',
+    version: '1.03',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/movielinkdb.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: false,
+  },
+  {
+    display_name: 'AniDream',
+    value: 'aniDream',
+    version: '1.6',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/aniDream.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: false,
+  },
+  {
+    display_name: 'ExtraFlix',
+    value: 'extraflix',
+    version: '1.1',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/extraflix.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: false,
+  },
+  {
+    display_name: 'Live TV',
+    value: 'liveTv',
+    version: '1.1',
+    icon: 'https://cdn.jsdelivr.net/gh/Zenda-Cross/vega-providers@main/assets/liveTv.png',
+    type: 'global',
+    disabled: false,
+    hasSettings: false,
+  },
 ];
+
+const getFallbackManifests = () =>
+  FALLBACK_MANIFESTS.filter((m) => !m.disabled && !DISALLOWED_PROVIDERS.has(m.value.toLowerCase()));
+
+const resolveInitialActive = (): ProviderManifest => {
+  const fallbacks = getFallbackManifests();
+  try {
+    const stored = useSettingsStore.getState().activeProviderValue;
+    const match = fallbacks.find((m) => m.value === stored);
+    if (match) return match;
+  } catch {
+    // ignore storage access errors
+  }
+  return fallbacks.find((m) => m.value === 'movieBoxWeb') || fallbacks[0];
+};
 
 const loadStoredSources = (): ProviderSource[] => {
   try {
@@ -232,8 +274,8 @@ const saveStoredSources = (sources: ProviderSource[]) => {
 export const useProviderStore = create<ProviderStoreState>((set, get) => ({
   sources: loadStoredSources(),
   activeSourceId: 'zenda-official',
-  manifests: FALLBACK_MANIFESTS,
-  activeProvider: FALLBACK_MANIFESTS[0], // default: MultiStream (autoEmbed)
+  manifests: getFallbackManifests(),
+  activeProvider: resolveInitialActive(),
   isLoading: false,
   error: null,
 
@@ -248,26 +290,42 @@ export const useProviderStore = create<ProviderStoreState>((set, get) => ({
       const { sources } = get();
       const engine = ProviderEngine.getInstance();
 
-      // If a specific custom source was requested, load it directly
+      // If a specific custom source was requested, load it and merge it with
+      // the other enabled sources so adding a source never hides the built-in
+      // providers.
       if (customSourceUrl) {
         const rawManifests = await engine.loadManifest(customSourceUrl);
-        const manifests = rawManifests.filter(
-          (m) => !m.disabled && !DISALLOWED_PROVIDERS.has(m.value.toLowerCase())
+        const others = await Promise.all(
+          sources
+            .filter((s) => s.enabled && normalizeSourceUrl(s.url) !== normalizeSourceUrl(customSourceUrl))
+            .map(async (s) => {
+              try {
+                return await engine.loadManifest(s.url);
+              } catch {
+                return [];
+              }
+            })
         );
+        const combined = [...others.flat(), ...rawManifests];
+        const seen = new Set<string>();
+        const manifests: ProviderManifest[] = [];
+        for (const m of combined) {
+          const key = String(m.value || '').toLowerCase();
+          if (!key || seen.has(key) || m.disabled || DISALLOWED_PROVIDERS.has(key)) continue;
+          seen.add(key);
+          manifests.push(m);
+        }
         const storedActive = useSettingsStore.getState().activeProviderValue;
-        let active = manifests.find(
-          (m) => m.value === storedActive && !m.disabled && !DISALLOWED_PROVIDERS.has(m.value.toLowerCase())
-        );
+        let active = manifests.find((m) => m.value === storedActive);
         if (!active) {
           active =
-            manifests.find((m) => m.value === 'movieBoxWeb' && !m.disabled) ||
-            manifests.find((m) => m.value === 'autoEmbed' && !m.disabled) ||
-            manifests.find((m) => m.value === 'drive' && !m.disabled) ||
+            manifests.find((m) => m.value === 'movieBoxWeb') ||
+            manifests.find((m) => m.value === 'autoEmbed') ||
             manifests.find((m) => !m.disabled) ||
-            FALLBACK_MANIFESTS[0];
+            getFallbackManifests()[0];
         }
         set({
-          manifests: manifests.length > 0 ? manifests : FALLBACK_MANIFESTS,
+          manifests: manifests.length > 0 ? manifests : getFallbackManifests(),
           activeProvider: active,
           isLoading: false,
         });
@@ -305,7 +363,7 @@ export const useProviderStore = create<ProviderStoreState>((set, get) => ({
         }
       }
 
-      const finalManifests = mergedManifests.length > 0 ? mergedManifests : FALLBACK_MANIFESTS;
+      const finalManifests = mergedManifests.length > 0 ? mergedManifests : getFallbackManifests();
 
       // Determine active provider: stored -> movieBoxWeb -> autoEmbed -> drive -> first non-disabled
       let storedActive = useSettingsStore.getState().activeProviderValue;
@@ -322,7 +380,7 @@ export const useProviderStore = create<ProviderStoreState>((set, get) => ({
           finalManifests.find((m) => m.value === 'autoEmbed' && !m.disabled) ||
           finalManifests.find((m) => m.value === 'drive' && !m.disabled) ||
           finalManifests.find((m) => !m.disabled) ||
-          FALLBACK_MANIFESTS[0];
+          getFallbackManifests()[0];
       }
 
       set({
@@ -336,9 +394,9 @@ export const useProviderStore = create<ProviderStoreState>((set, get) => ({
       }
     } catch (err: any) {
       console.warn('Failed to load live manifests, using fallbacks:', err);
-      const fallbackActive = FALLBACK_MANIFESTS[0];
+      const fallbackActive = getFallbackManifests()[0];
       set({
-        manifests: FALLBACK_MANIFESTS,
+        manifests: getFallbackManifests(),
         activeProvider: fallbackActive,
         isLoading: false,
       });
@@ -347,17 +405,15 @@ export const useProviderStore = create<ProviderStoreState>((set, get) => ({
   },
 
   setActiveProvider: (value: string) => {
-    if (DISALLOWED_PROVIDERS.has(value.toLowerCase())) {
-      value = 'autoEmbed';
-    }
+    if (DISALLOWED_PROVIDERS.has(value.toLowerCase())) return;
     const { manifests } = get();
-    let found = manifests.find((m) => m.value === value);
+    let found = manifests.find((m) => m.value === value && !m.disabled);
     if (!found) {
-      found = FALLBACK_MANIFESTS.find((m) => m.value === value);
+      found = getFallbackManifests().find((m) => m.value === value);
     }
     if (found) {
       set({ activeProvider: found });
-      useSettingsStore.getState().setActiveProviderValue(value);
+      useSettingsStore.getState().setActiveProviderValue(found.value);
     }
   },
 
